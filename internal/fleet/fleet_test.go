@@ -480,6 +480,30 @@ func TestRun_AMissingSecretFailsTheRunBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// A job of a kind this runner does not run (a ui job sent to an API-only
+// runner, or a kind added after this release) is refused before it touches
+// the target, naming the kind. Run as an API suite instead, its files would
+// fail to parse and the reason would point at the suite, not the runner.
+func TestRun_AJobOfAKindThisRunnerDoesNotRunIsRefused(t *testing.T) {
+	for _, kind := range []string{protocol.KindUI, protocol.KindSnapshot, "bogus"} {
+		t.Run(kind, func(t *testing.T) {
+			tb, tg := newTaskboard(t), newTarget(t)
+			j := job("run-k", tg.srv.URL, protocol.File{Name: "01_login.yml", Content: loginCase})
+			j.Kind = kind
+			tb.addJob(j)
+			start(t, tb, envFile(t, "staging:\n  admin_password: \""+fileSecret+"\"\n"))
+			c := tb.waitDone(t, "run-k")
+			require.Equal(t, "refused", c.Summary.Verdict)
+			require.Contains(t, c.Error, `job kind "`+kind+`"`)
+			require.Contains(t, c.Error, "update the runner")
+			tb.mu.Lock()
+			require.Empty(t, tb.cases["run-k"])
+			tb.mu.Unlock()
+			require.Zero(t, tg.hitCount())
+		})
+	}
+}
+
 // A run past its time limit is stopped and completed as failed, saying why,
 // with the cases it never reached counted as not run.
 func TestRun_ARunPastItsTimeLimitIsStopped(t *testing.T) {
