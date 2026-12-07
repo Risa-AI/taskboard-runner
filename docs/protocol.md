@@ -156,6 +156,9 @@ call extends the run's lease.
   page's accessibility snapshot at that moment, masked and cut to 16 KB.
 - A `snapshot` case is one path: `name` is the path, and `response` its
   accessibility snapshot, masked and cut to 64 KB.
+- An empty list, `[]`, stores nothing and only extends the lease. A `ui`
+  run sends one whenever it has posted nothing for 30 seconds, since one
+  browser test may take longer than the lease.
 - **204**: stored. A case is kept once per `(run_id, index)`, so sending it
   again after a lost answer changes nothing.
 - **404** `NOT_FOUND`: the run is not one this fleet claimed. It answers the

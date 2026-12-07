@@ -51,6 +51,19 @@ type fakeTaskboard struct {
 	refuse   int
 	refusalM string
 	done     chan string
+	// keepAlives counts each run's empty case posts; artifacts holds the
+	// files uploaded; calls is every run call in order, as "<kind> <run>".
+	keepAlives map[string]int
+	artifacts  map[string][]artifact
+	calls      []string
+}
+
+type artifact struct {
+	index       string
+	kind        string
+	name        string
+	contentType string
+	body        []byte
 }
 
 func newTaskboard(t *testing.T) *fakeTaskboard {
@@ -58,6 +71,7 @@ func newTaskboard(t *testing.T) *fakeTaskboard {
 		t: t, cancel: map[string]bool{}, ended: map[string]bool{},
 		cases: map[string]map[int]protocol.CaseResult{}, posts: map[string]map[int]int{},
 		completes: map[string]protocol.Complete{}, done: make(chan string, 8),
+		keepAlives: map[string]int{}, artifacts: map[string][]artifact{},
 	}
 	tb.srv = httptest.NewServer(http.HandlerFunc(tb.serve))
 	t.Cleanup(tb.srv.Close)
@@ -124,6 +138,11 @@ func (tb *fakeTaskboard) serve(w http.ResponseWriter, r *http.Request) {
 		if tb.cases[id] == nil {
 			tb.cases[id], tb.posts[id] = map[int]protocol.CaseResult{}, map[int]int{}
 		}
+		if len(cs) == 0 {
+			tb.keepAlives[id]++
+		} else {
+			tb.calls = append(tb.calls, "cases "+id)
+		}
 		for _, c := range cs {
 			tb.cases[id][c.Index] = c // kept once per (run, index)
 			tb.posts[id][c.Index]++
@@ -140,11 +159,27 @@ func (tb *fakeTaskboard) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case strings.HasPrefix(path, "/runs/") && strings.HasSuffix(path, "/artifacts"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/runs/"), "/artifacts")
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		require.NoError(tb.t, r.ParseMultipartForm(64<<20))
+		file, head, err := r.FormFile(protocol.ArtifactFieldFile)
+		require.NoError(tb.t, err)
+		data, _ := io.ReadAll(file)
+		tb.mu.Lock()
+		tb.calls = append(tb.calls, "artifacts "+id)
+		tb.artifacts[id] = append(tb.artifacts[id], artifact{
+			index: r.FormValue(protocol.ArtifactFieldIndex), kind: r.FormValue(protocol.ArtifactFieldKind),
+			name: head.Filename, contentType: head.Header.Get("Content-Type"), body: data,
+		})
+		tb.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	case strings.HasPrefix(path, "/runs/") && strings.HasSuffix(path, "/complete"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/runs/"), "/complete")
 		var c protocol.Complete
 		require.NoError(tb.t, json.Unmarshal(body, &c))
 		tb.mu.Lock()
+		tb.calls = append(tb.calls, "complete "+id)
 		tb.completes[id] = c
 		tb.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
@@ -302,14 +337,23 @@ func (s *syncBuffer) String() string {
 // start runs the runner against tb until the test ends, and returns its log
 // and its result.
 func start(t *testing.T, tb *fakeTaskboard, envs string) (*syncBuffer, chan error) {
+	return startWith(t, tb, envs, nil)
+}
+
+// startWith is start with the config changed by edit first.
+func startWith(t *testing.T, tb *fakeTaskboard, envs string, edit func(*Config)) (*syncBuffer, chan error) {
 	log := &syncBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	out := make(chan error, 1)
+	cfg := Config{
+		URL: tb.srv.URL, Token: fleetToken, Slots: 1, Environments: envs, Version: "v0.0.0-test", Log: log,
+		HeartbeatEvery: 20 * time.Millisecond, RetryBase: 5 * time.Millisecond, RetryMax: 20 * time.Millisecond,
+	}
+	if edit != nil {
+		edit(&cfg)
+	}
 	go func() {
-		out <- Run(ctx, Config{
-			URL: tb.srv.URL, Token: fleetToken, Slots: 1, Environments: envs, Version: "v0.0.0-test", Log: log,
-			HeartbeatEvery: 20 * time.Millisecond, RetryBase: 5 * time.Millisecond, RetryMax: 20 * time.Millisecond,
-		})
+		out <- Run(ctx, cfg)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -480,12 +524,12 @@ func TestRun_AMissingSecretFailsTheRunBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-// A job of a kind this runner does not run (a ui job sent to an API-only
-// runner, or a kind added after this release) is refused before it touches
+// A job of a kind this runner does not run (a snapshot job, until it runs
+// them, or a kind added after this release) is refused before it touches
 // the target, naming the kind. Run as an API suite instead, its files would
 // fail to parse and the reason would point at the suite, not the runner.
 func TestRun_AJobOfAKindThisRunnerDoesNotRunIsRefused(t *testing.T) {
-	for _, kind := range []string{protocol.KindUI, protocol.KindSnapshot, "bogus"} {
+	for _, kind := range []string{protocol.KindSnapshot, "bogus"} {
 		t.Run(kind, func(t *testing.T) {
 			tb, tg := newTaskboard(t), newTarget(t)
 			j := job("run-k", tg.srv.URL, protocol.File{Name: "01_login.yml", Content: loginCase})

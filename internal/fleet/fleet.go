@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Risa-AI/taskboard-runner/internal/environments"
+	"github.com/Risa-AI/taskboard-runner/internal/uirun"
 	"github.com/Risa-AI/taskboard-runner/pkg/protocol"
 )
 
@@ -40,6 +41,14 @@ type Config struct {
 	RetryMax       time.Duration
 	// DefaultTimeout bounds a run whose job names no timeout (20 minutes).
 	DefaultTimeout time.Duration
+
+	// UI is where Playwright is and how a ui run is stopped; the zero value
+	// is the UI image's.
+	UI uirun.Options
+	// KeepAlive is how long a ui run may post nothing before it tells
+	// taskboard it is alive (30 s): one test may take longer than the run's
+	// lease.
+	KeepAlive time.Duration
 }
 
 // Check refuses a configuration the runner cannot start with. The token
@@ -83,6 +92,9 @@ func (c *Config) defaults() {
 	if c.DefaultTimeout == 0 {
 		c.DefaultTimeout = 20 * time.Minute
 	}
+	if c.KeepAlive == 0 {
+		c.KeepAlive = 30 * time.Second
+	}
 	if c.Log == nil {
 		c.Log = io.Discard
 	}
@@ -111,6 +123,7 @@ func Run(ctx context.Context, cfg Config) error {
 			base:      trimSlash(cfg.URL),
 			token:     cfg.Token,
 			http:      &http.Client{Timeout: 60 * time.Second},
+			upload:    &http.Client{Timeout: 10 * time.Minute},
 			retryBase: cfg.RetryBase,
 			retryMax:  cfg.RetryMax,
 			sleep:     sleepCtx,
