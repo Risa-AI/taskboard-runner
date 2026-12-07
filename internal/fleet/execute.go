@@ -27,6 +27,13 @@ const maxFixture = 1 << 20
 // secret: every case is masked before it is sent, and so is any reason a
 // run could not run.
 func (f *fleet) execute(parent context.Context, job protocol.Job) {
+	// A kind this runner does not know is refused before anything is read
+	// or fetched: run as an API suite, its files would fail for a reason
+	// nobody could act on.
+	if kind := job.EffectiveKind(); kind != protocol.KindAPI {
+		f.complete(parent, job.RunID, refused(0, fmt.Sprintf("job kind %q is not one this runner runs (it runs: %s); update the runner", kind, protocol.KindAPI)))
+		return
+	}
 	limit := time.Duration(job.TimeoutS) * time.Second
 	if limit <= 0 {
 		limit = f.cfg.DefaultTimeout
