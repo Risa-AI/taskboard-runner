@@ -26,7 +26,7 @@ jobs:
               -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
               -o "dist/taskboard-runner_${GITHUB_REF_NAME}_linux_${arch}" ./cmd/taskboard-runner
           done
-          cd dist && sha256sum taskboard-runner_* > SHA256SUMS
+          (cd dist && sha256sum taskboard-runner_* > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
 
   image:
