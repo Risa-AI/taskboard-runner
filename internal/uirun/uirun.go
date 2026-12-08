@@ -154,15 +154,8 @@ func Run(ctx context.Context, dir string, job protocol.Job, secrets map[string]s
 	if err != nil {
 		return Report{}, err
 	}
-	if problems := uispec.Check(job.Suite.Files); len(problems) > 0 {
-		lines := make([]string, 0, 3)
-		for i, p := range problems {
-			if i == 3 {
-				break
-			}
-			lines = append(lines, p.String())
-		}
-		return Report{}, fmt.Errorf("the suite has %d problem(s): %s", len(problems), strings.Join(lines, "; "))
+	if err := checkFiles(job.Suite.Files); err != nil {
+		return Report{}, err
 	}
 	if !hasSpec(job.Suite.Files) {
 		return Report{}, errors.New("the suite has no .spec.ts file, so there is no test to run")
@@ -171,13 +164,41 @@ func Run(ctx context.Context, dir string, job protocol.Job, secrets map[string]s
 	if err != nil {
 		return Report{}, err
 	}
-	if fi, err := os.Stat(opt.Modules); err != nil || !fi.IsDir() {
-		return Report{}, fmt.Errorf("Playwright is not installed here (%s is missing): run the runner's UI image, ghcr.io/risa-ai/taskboard-runner:<version>-ui", opt.Modules)
-	}
-	if err := layOut(dir, job.Suite.Files, ui, opt.Modules); err != nil {
+	if err := installed(opt.Modules); err != nil {
 		return Report{}, err
 	}
-	return play(ctx, dir, env, red, opt, onTest)
+	if err := layOut(dir, job.Suite.Files, config(ui), opt.Modules); err != nil {
+		return Report{}, err
+	}
+	budget := int64(protocol.MaxRunArtifactBytes)
+	return play(ctx, dir, env, red, opt, onTest, func(index int, l line) (Test, bool) {
+		return testOf(index, l, dir, red, &budget), true
+	})
+}
+
+// checkFiles refuses a suite that breaks a file rule, naming the first
+// three problems.
+func checkFiles(files []protocol.File) error {
+	problems := uispec.Check(files)
+	if len(problems) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, 3)
+	for i, p := range problems {
+		if i == 3 {
+			break
+		}
+		lines = append(lines, p.String())
+	}
+	return fmt.Errorf("the suite has %d problem(s): %s", len(problems), strings.Join(lines, "; "))
+}
+
+// installed refuses a runner without Playwright: the API image.
+func installed(modules string) error {
+	if fi, err := os.Stat(modules); err != nil || !fi.IsDir() {
+		return fmt.Errorf("Playwright is not installed here (%s is missing): run the runner's UI image, ghcr.io/risa-ai/taskboard-runner:<version>-ui", modules)
+	}
+	return nil
 }
 
 // settings reads the job's UI part.
@@ -261,9 +282,9 @@ func sortedKeys(m map[string]string) []string {
 	return out
 }
 
-// layOut writes the suite's files, the runner's config and reporter, and a
-// link to the installed node_modules into dir.
-func layOut(dir string, files []protocol.File, ui protocol.JobUI, modules string) error {
+// layOut writes the suite's files, the runner's config (cfg) and reporter,
+// and a link to the installed node_modules into dir.
+func layOut(dir string, files []protocol.File, cfg string, modules string) error {
 	for _, f := range files {
 		if err := os.WriteFile(filepath.Join(dir, f.Name), []byte(f.Content), 0o600); err != nil {
 			return err
@@ -272,7 +293,7 @@ func layOut(dir string, files []protocol.File, ui protocol.JobUI, modules string
 	if err := os.WriteFile(filepath.Join(dir, reporterFile), reporter, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, configFile), []byte(config(ui)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, configFile), []byte(cfg), 0o600); err != nil {
 		return err
 	}
 	return os.Symlink(modules, filepath.Join(dir, "node_modules"))
@@ -289,6 +310,12 @@ func config(ui protocol.JobUI) string {
 	if ui.Artifacts == protocol.ArtifactsOff {
 		screenshot, video = "off", "off"
 	}
+	return configOf(trace, screenshot, video, `/\.spec\.ts$/`)
+}
+
+// configOf is the config of every run: specs is the testMatch of the files
+// that run after the setup files.
+func configOf(trace, screenshot, video, specs string) string {
 	return `// Written by taskboard-runner for this run.
 import { defineConfig, devices } from "@playwright/test";
 
@@ -316,7 +343,7 @@ export default defineConfig({
     { name: "setup", testMatch: /\.setup\.ts$/ },
     {
       name: "chromium",
-      testMatch: /\.spec\.ts$/,
+      testMatch: ` + specs + `,
       use: { ...devices["Desktop Chrome"] },
       dependencies: ["setup"],
     },
@@ -353,8 +380,9 @@ const (
 	tailBytes = 2 << 10
 )
 
-// play runs Playwright and reads the reporter's lines as they come.
-func play(ctx context.Context, dir string, env []string, red *apitest.Redactor, opt Options, onTest func(Test)) (Report, error) {
+// play runs Playwright and reads the reporter's lines as they come. toTest
+// turns a finished test into the next case, or says it is not one.
+func play(ctx context.Context, dir string, env []string, red *apitest.Redactor, opt Options, onTest func(Test), toTest func(index int, l line) (Test, bool)) (Report, error) {
 	cmd := exec.Command(opt.Command[0], opt.Command[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
@@ -372,10 +400,9 @@ func play(ctx context.Context, dir string, env []string, red *apitest.Redactor, 
 	go stopOnCancel(ctx, cmd, opt.KillAfter, done)
 
 	var (
-		rep    Report
-		errs   []string
-		other  tail
-		budget = int64(protocol.MaxRunArtifactBytes)
+		rep   Report
+		errs  []string
+		other tail
 	)
 	r := bufio.NewReader(stdout)
 	for {
@@ -390,9 +417,10 @@ func play(ctx context.Context, dir string, env []string, red *apitest.Redactor, 
 		case strings.HasPrefix(text, prefixCase):
 			var l line
 			if json.Unmarshal([]byte(text[len(prefixCase):]), &l) == nil {
-				t := testOf(len(rep.Tests), l, dir, red, &budget)
-				rep.Tests = append(rep.Tests, t)
-				onTest(t)
+				if t, ok := toTest(len(rep.Tests), l); ok {
+					rep.Tests = append(rep.Tests, t)
+					onTest(t)
+				}
 			}
 		case strings.HasPrefix(text, prefixError):
 			var l line

@@ -13,8 +13,10 @@
 //   @@tb-error {"message": "..."}    an error outside any test (a spec that
 //                                    does not compile, a bad import).
 // snapshot is the page's accessibility tree when the test failed, as
-// Playwright wrote it into the test's error-context.md. The runner masks
-// everything before it leaves the host.
+// Playwright wrote it into the test's error-context.md; for the runner's own
+// spec of a snapshot job it is the tree that spec attached as tb-snapshot,
+// whatever the outcome. The runner masks everything before it leaves the
+// host.
 const fs = require("fs");
 const path = require("path");
 
@@ -37,7 +39,10 @@ function messageOf(error) {
   return error ? String(error.message || error.value || "").replace(ANSI, "") : "";
 }
 
-function snapshotOf(result) {
+function snapshotOf(test, result) {
+  const own = result.attachments.find((x) => x.name === "tb-snapshot" && x.body);
+  if (own) return own.body.toString("utf8");
+  if (result.status === test.expectedStatus) return "";
   const a = result.attachments.find((x) => x.name === "error-context" && x.path);
   if (!a) return "";
   let text;
@@ -72,7 +77,7 @@ class Reporter {
       expected: test.expectedStatus,
       duration_ms: result.duration,
       error: messageOf(result.error),
-      snapshot: result.status === test.expectedStatus ? "" : snapshotOf(result),
+      snapshot: snapshotOf(test, result),
       attachments: result.attachments
         .filter((a) => KEPT.has(a.name) && a.path)
         .map((a) => ({ name: a.name, path: a.path, content_type: a.contentType })),

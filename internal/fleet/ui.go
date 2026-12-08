@@ -22,9 +22,10 @@ import (
 	"github.com/Risa-AI/taskboard-runner/pkg/protocol"
 )
 
-// executeUI runs a ui job in dir: each test is posted as it ends, then the
-// files its failures left, then the run. Nothing it posts holds a secret:
-// every case is masked first. A file is sent as Playwright wrote it.
+// executeUI runs a ui or snapshot job in dir: each test (each page, for a
+// snapshot) is posted as it ends, then the files its failures left, then the
+// run. Nothing it posts holds a secret: every case is masked first. A file
+// is sent as Playwright wrote it.
 func (f *fleet) executeUI(ctx context.Context, cancel context.CancelCauseFunc, job protocol.Job, dir string, limit time.Duration) {
 	secrets, why := f.secretsOf(job.Environment.Name)
 	if why != "" {
@@ -45,7 +46,11 @@ func (f *fleet) executeUI(ctx context.Context, cancel context.CancelCauseFunc, j
 	)
 	alive := make(chan struct{})
 	go f.keepAlive(ctx, cancel, job.RunID, &mu, &last, alive)
-	report, err := uirun.Run(ctx, dir, job, secrets, red, f.cfg.UI, func(t uirun.Test) {
+	run := uirun.Run
+	if job.EffectiveKind() == protocol.KindSnapshot {
+		run = uirun.Snapshot
+	}
+	report, err := run(ctx, dir, job, secrets, red, f.cfg.UI, func(t uirun.Test) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -72,7 +77,8 @@ func (f *fleet) executeUI(ctx context.Context, cancel context.CancelCauseFunc, j
 	}
 	c := protocol.Complete{Summary: summaryOf(apitest.Summarize(report.Total, posted, apitest.Build{State: apitest.BuildNotChecked}))}
 	if report.Problem != "" && c.Summary.Failed == 0 {
-		// Playwright failed outside any test: the run did not pass.
+		// Playwright failed outside any test, or a snapshot's setup failed:
+		// the run did not pass.
 		c.Summary.Verdict = string(apitest.VerdictFailed)
 		c.Error = report.Problem
 	}
