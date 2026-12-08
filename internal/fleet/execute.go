@@ -30,8 +30,9 @@ func (f *fleet) execute(parent context.Context, job protocol.Job) {
 	// A kind this runner does not know is refused before anything is read
 	// or fetched: run as an API suite, its files would fail for a reason
 	// nobody could act on.
-	if kind := job.EffectiveKind(); kind != protocol.KindAPI {
-		f.complete(parent, job.RunID, refused(0, fmt.Sprintf("job kind %q is not one this runner runs (it runs: %s); update the runner", kind, protocol.KindAPI)))
+	kind := job.EffectiveKind()
+	if kind != protocol.KindAPI && kind != protocol.KindUI {
+		f.complete(parent, job.RunID, refused(0, fmt.Sprintf("job kind %q is not one this runner runs (it runs: %s, %s); update the runner", kind, protocol.KindAPI, protocol.KindUI)))
 		return
 	}
 	limit := time.Duration(job.TimeoutS) * time.Second
@@ -53,6 +54,11 @@ func (f *fleet) execute(parent context.Context, job protocol.Job) {
 	}
 	defer os.RemoveAll(dir)
 
+	if kind == protocol.KindUI {
+		f.executeUI(ctx, cancel, job, dir, limit)
+		return
+	}
+
 	r, cases, red, why := f.prepare(ctx, job, dir)
 	if why != "" {
 		if red != nil {
@@ -69,36 +75,56 @@ func (f *fleet) execute(parent context.Context, job protocol.Job) {
 		}
 		red.Learn(r.Vars)
 		res = red.Result(res)
-		if err := f.postCase(ctx, job.RunID, res); err != nil {
-			var ref *Refusal
-			switch {
-			case fatal(err):
-				f.halt(err)
-				cancel(err)
-			case errors.As(err, &ref) && (ref.Status == http.StatusNotFound || ref.Status == http.StatusConflict):
-				cancel(errEnded)
-			case ctx.Err() == nil:
-				f.logf("run %s: case %d was not stored: %v", job.RunID, res.Index, err)
-			}
-			return
+		if f.stored(ctx, cancel, job.RunID, res.Index, f.postCase(ctx, job.RunID, caseOf(res))) {
+			posted = append(posted, res)
 		}
-		posted = append(posted, res)
 	}
 	results := r.Run(cases)
 
+	if f.ended(ctx, job.RunID, len(cases), posted, limit) {
+		return
+	}
+	f.complete(ctx, job.RunID, protocol.Complete{Summary: summaryOf(apitest.Summarize(len(cases), results, apitest.Build{State: apitest.BuildNotChecked}))})
+}
+
+// stored reads the answer to a case's post, and reports whether taskboard
+// stored it. A refused runner halts; a run that already ended in taskboard
+// is stopped.
+func (f *fleet) stored(ctx context.Context, cancel context.CancelCauseFunc, runID string, index int, err error) bool {
+	if err == nil {
+		return true
+	}
+	var ref *Refusal
+	switch {
+	case fatal(err):
+		f.halt(err)
+		cancel(err)
+	case errors.As(err, &ref) && (ref.Status == http.StatusNotFound || ref.Status == http.StatusConflict):
+		cancel(errEnded)
+	case ctx.Err() == nil:
+		f.logf("run %s: case %d was not stored: %v", runID, index, err)
+	}
+	return false
+}
+
+// ended reports a run that did not finish by itself -- out of time,
+// cancelled, ended in taskboard, or the runner stopping -- and says whether
+// it was one. total is the run's cases, posted those taskboard stored.
+func (f *fleet) ended(ctx context.Context, runID string, total int, posted []apitest.Result, limit time.Duration) bool {
 	switch cause := context.Cause(ctx); {
 	case cause == nil:
-		f.complete(ctx, job.RunID, protocol.Complete{Summary: summaryOf(apitest.Summarize(len(cases), results, apitest.Build{State: apitest.BuildNotChecked}))})
+		return false
 	case errors.Is(cause, errTimeLimit):
-		f.complete(context.WithoutCancel(ctx), job.RunID, stopped(len(cases), posted, fmt.Sprintf("the run reached its time limit of %s", limit)))
+		f.complete(context.WithoutCancel(ctx), runID, stopped(total, posted, fmt.Sprintf("the run reached its time limit of %s", limit)))
 	case errors.Is(cause, errCancelled), errors.Is(cause, errEnded):
-		f.logf("run %s: %v; stopped", job.RunID, cause)
+		f.logf("run %s: %v; stopped", runID, cause)
 	case fatal(cause):
 	default:
 		// The runner itself is stopping. Say so rather than leave the run
 		// to be failed as silent once its lease runs out.
-		f.complete(context.WithoutCancel(ctx), job.RunID, stopped(len(cases), posted, "the runner was stopped before the run finished"))
+		f.complete(context.WithoutCancel(ctx), runID, stopped(total, posted, "the runner was stopped before the run finished"))
 	}
+	return true
 }
 
 // prepare turns a job into a runner and its cases. A non-empty why says
@@ -254,12 +280,15 @@ func fetchFixtures(ctx context.Context, dir string, fixtures []protocol.Fixture)
 	return nil
 }
 
-func (f *fleet) postCase(ctx context.Context, runID string, res apitest.Result) error {
-	c := protocol.CaseResult{
+func caseOf(res apitest.Result) protocol.CaseResult {
+	return protocol.CaseResult{
 		Index: res.Index, File: res.File, Line: res.Line, Name: res.Name, Method: res.Method, Path: res.Path,
 		Status: res.Status, Outcome: string(res.Outcome), DurationMS: res.DurationMS,
 		Reason: res.Reason, Request: res.Request, Response: res.Response,
 	}
+}
+
+func (f *fleet) postCase(ctx context.Context, runID string, c protocol.CaseResult) error {
 	_, err := f.api.call(ctx, http.MethodPost, "/runs/"+url.PathEscape(runID)+"/cases", []protocol.CaseResult{c}, nil)
 	return err
 }

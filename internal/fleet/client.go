@@ -39,35 +39,35 @@ func fatal(err error) bool {
 // client makes the calls of docs/protocol.md. It never logs or returns the
 // fleet token: an error names the call and taskboard's answer, nothing else.
 type client struct {
-	base      string
-	token     string
-	http      *http.Client
+	base  string
+	token string
+	http  *http.Client
+	// upload sends a run's files, which may take longer than a call's
+	// minute on a slow line.
+	upload    *http.Client
 	retryBase time.Duration
 	retryMax  time.Duration
 	sleep     func(context.Context, time.Duration) error
 }
 
-// once makes one call. out, when not nil, receives the envelope's data. It
-// answers the HTTP status, a *Refusal for a 4xx, or a transport error.
-func (c *client) once(ctx context.Context, method, path string, in, out interface{}) (int, error) {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return 0, err
-		}
-		body = bytes.NewReader(b)
+// once makes one call with body, of type contentType when there is one.
+// out, when not nil, receives the envelope's data. It answers the HTTP
+// status, a *Refusal for a 4xx, or a transport error.
+func (c *client) once(ctx context.Context, hc *http.Client, method, path, contentType string, body []byte, out interface{}) (int, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+protocol.BasePath+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+protocol.BasePath+path, rd)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set(protocol.TokenHeader, c.token)
 	req.Header.Set(protocol.VersionHeader, strconv.Itoa(protocol.ProtocolVersion))
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("%s %s: %w", method, path, err)
 	}
@@ -100,14 +100,29 @@ func (c *client) once(ctx context.Context, method, path string, in, out interfac
 	return resp.StatusCode, nil
 }
 
-// call retries a call that taskboard did not answer, or answered with a 5xx,
+// call sends in as JSON, retried as send does.
+func (c *client) call(ctx context.Context, method, path string, in, out interface{}) (int, error) {
+	var body []byte
+	contentType := ""
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return 0, err
+		}
+		body, contentType = b, "application/json"
+	}
+	return c.send(ctx, c.http, method, path, contentType, body, out)
+}
+
+// send retries a call that taskboard did not answer, or answered with a 5xx,
 // with exponential back-off, until it is answered or ctx ends. A refusal is
 // returned at once. Every call here is safe to repeat: case posts are kept
-// once per (run, index), and the others replace or ask again.
-func (c *client) call(ctx context.Context, method, path string, in, out interface{}) (int, error) {
+// once per (run, index), an artifact once per (run, index, kind), and the
+// others replace or ask again.
+func (c *client) send(ctx context.Context, hc *http.Client, method, path, contentType string, body []byte, out interface{}) (int, error) {
 	wait := c.retryBase
 	for {
-		status, err := c.once(ctx, method, path, in, out)
+		status, err := c.once(ctx, hc, method, path, contentType, body, out)
 		var r *Refusal
 		if err == nil || errors.As(err, &r) {
 			return status, err
