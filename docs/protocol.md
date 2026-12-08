@@ -137,6 +137,19 @@ returns its accessibility tree (roles, labels, names), one case per path.
  "paths": ["/login", "/orders"], "timeout_s": 300, "lease_s": 120}
 ```
 
+- Each path starts with a single `/` and holds no backslash or control
+  character, and none is named twice; a job breaking that is refused before
+  anything runs.
+- The setup files run first; each page opens in a browser signed in as they
+  left it: the state a setup saved to `.auth/<name>.json`, the first by name
+  when there are several, and signed out when there is none. The suite's
+  `.spec.ts` files do not run.
+- The tree is `page.locator('body').ariaSnapshot()`, taken once the page has
+  loaded and its network has been quiet (waiting at most 10 seconds for that).
+- A failed setup fails the run, naming the setup file, and no page is opened.
+- Nothing is recorded but the trees: no trace, screenshot or video, whatever
+  `ui` says.
+
 ## `POST /v1/runner/runs/:id/cases`
 
 Each case's result, sent as it finishes; one call may carry several.
@@ -155,7 +168,9 @@ call extends the run's lease.
   are left empty. When it failed, `reason` is the error and `response` the
   page's accessibility snapshot at that moment, masked and cut to 16 KB.
 - A `snapshot` case is one path: `name` is the path, and `response` its
-  accessibility snapshot, masked and cut to 64 KB.
+  accessibility snapshot, masked and cut to 64 KB. `outcome` is `ok`, or
+  `fail` with the error in `reason` when the page could not be opened or
+  answered 400 or more; such a page keeps its snapshot too.
 - An empty list, `[]`, stores nothing and only extends the lease. A `ui`
   run sends one whenever it has posted nothing for 30 seconds, since one
   browser test may take longer than the lease.

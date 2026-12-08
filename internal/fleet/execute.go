@@ -31,8 +31,8 @@ func (f *fleet) execute(parent context.Context, job protocol.Job) {
 	// or fetched: run as an API suite, its files would fail for a reason
 	// nobody could act on.
 	kind := job.EffectiveKind()
-	if kind != protocol.KindAPI && kind != protocol.KindUI {
-		f.complete(parent, job.RunID, refused(0, fmt.Sprintf("job kind %q is not one this runner runs (it runs: %s, %s); update the runner", kind, protocol.KindAPI, protocol.KindUI)))
+	if kind != protocol.KindAPI && kind != protocol.KindUI && kind != protocol.KindSnapshot {
+		f.complete(parent, job.RunID, refused(0, fmt.Sprintf("job kind %q is not one this runner runs (it runs: %s, %s, %s); update the runner", kind, protocol.KindAPI, protocol.KindUI, protocol.KindSnapshot)))
 		return
 	}
 	limit := time.Duration(job.TimeoutS) * time.Second
@@ -54,7 +54,7 @@ func (f *fleet) execute(parent context.Context, job protocol.Job) {
 	}
 	defer os.RemoveAll(dir)
 
-	if kind == protocol.KindUI {
+	if kind == protocol.KindUI || kind == protocol.KindSnapshot {
 		f.executeUI(ctx, cancel, job, dir, limit)
 		return
 	}

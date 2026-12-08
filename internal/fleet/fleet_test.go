@@ -524,12 +524,12 @@ func TestRun_AMissingSecretFailsTheRunBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-// A job of a kind this runner does not run (a snapshot job, until it runs
-// them, or a kind added after this release) is refused before it touches
-// the target, naming the kind. Run as an API suite instead, its files would
-// fail to parse and the reason would point at the suite, not the runner.
+// A job of a kind this runner does not run (one added after this release)
+// is refused before it touches the target, naming the kind. Run as an API
+// suite instead, its files would fail to parse and the reason would point at
+// the suite, not the runner.
 func TestRun_AJobOfAKindThisRunnerDoesNotRunIsRefused(t *testing.T) {
-	for _, kind := range []string{protocol.KindSnapshot, "bogus"} {
+	for _, kind := range []string{"bogus"} {
 		t.Run(kind, func(t *testing.T) {
 			tb, tg := newTaskboard(t), newTarget(t)
 			j := job("run-k", tg.srv.URL, protocol.File{Name: "01_login.yml", Content: loginCase})
