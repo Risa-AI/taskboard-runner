@@ -56,6 +56,7 @@ type fakeTaskboard struct {
 	keepAlives map[string]int
 	artifacts  map[string][]artifact
 	calls      []string
+	heartbeats []protocol.Heartbeat
 }
 
 type artifact struct {
@@ -102,7 +103,10 @@ func (tb *fakeTaskboard) serve(w http.ResponseWriter, r *http.Request) {
 		tb.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case path == "/heartbeat":
+		var hb protocol.Heartbeat
+		require.NoError(tb.t, json.Unmarshal(body, &hb))
 		tb.mu.Lock()
+		tb.heartbeats = append(tb.heartbeats, hb)
 		tb.beats++
 		answer := protocol.HeartbeatAnswer{RunsToCancel: []string{}}
 		for id := range tb.cancel {

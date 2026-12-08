@@ -70,6 +70,40 @@ change. A secret a run needs that the file lacks, or leaves empty, fails
 that run before any request, naming the secret. Stop the runner with Ctrl-C
 or `docker stop`; a run in progress is reported as stopped.
 
+### UI tests
+
+UI tests run in the UI image, `:<version>-ui`: the same runner with
+Playwright and its Chromium. Run it the same way, with two more flags:
+
+```sh
+docker run -d --name taskboard-runner-ui --restart unless-stopped \
+  --init --shm-size=1g \
+  --user "$(id -u):$(id -g)" \
+  -e TB_URL=https://taskboard.example.com \
+  -e TB_FLEET_TOKEN=<the fleet's token> \
+  -v "$PWD/environments.yaml:/etc/tb/environments.yaml:ro" \
+  ghcr.io/risa-ai/taskboard-runner:<version>-ui
+```
+
+- `--shm-size=1g`: Chromium needs more shared memory than Docker's 64 MB.
+- `--init`: reaps the browser processes a stopped test leaves behind.
+
+At start the runner asks its Playwright for its version and tells taskboard
+it can run UI jobs only if it answers; the first log line says which. A UI
+run opens the environment's UI URL in the browser. What a spec sees, as
+environment variables, is all it gets: `BASE_URL` (the UI URL, also
+Playwright's `baseURL`), `API_URL` (the environment's API, for making test
+data), `CI=1`, each of the environment's variables and secrets under its own
+name, and `PATH`, `HOME`, `TMPDIR` and `PLAYWRIGHT_BROWSERS_PATH`. Nothing
+else from the runner's environment reaches it, the fleet token least of all.
+
+The runner sends back each test's result, with its error and the page's
+accessibility tree masked. For a failed test it also sends the screenshot
+and video unless the environment turns them off. A screenshot shows the page
+as it was: a secret typed into an ordinary text field is visible in it. It
+sends the trace only if the environment turns traces on: a trace records
+what was typed, a password included.
+
 ## Build from source
 
 ```sh

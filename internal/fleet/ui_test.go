@@ -15,11 +15,12 @@ import (
 )
 
 // fakePlaywright puts an npx on PATH that runs script in the run's
-// directory in place of Playwright; $OUT is a directory outside it.
+// directory in place of Playwright, and answers the runner's version check
+// at start; $OUT is a directory outside the run's.
 func fakePlaywright(t *testing.T, script string) (uirun.Options, string) {
 	t.Helper()
 	bin, out, modules := t.TempDir(), t.TempDir(), t.TempDir()
-	body := "#!/bin/sh\nOUT=" + out + "\n" + script + "\n"
+	body := "#!/bin/sh\nif [ \"$*\" = '--no -- playwright --version' ]; then echo 'Version 1.63.0'; exit 0; fi\nOUT=" + out + "\n" + script + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "npx"), []byte(body), 0o755))
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	return uirun.Options{Modules: modules, KillAfter: 300 * time.Millisecond}, out
@@ -172,4 +173,30 @@ func TestRun_AUIRunThatFailsOutsideAnyTestFails(t *testing.T) {
 	c := tb.waitDone(t, "run-u6")
 	require.Equal(t, "failed", c.Summary.Verdict)
 	require.Equal(t, "SyntaxError: 02-orders.spec.ts near [redacted]", c.Error)
+}
+
+// A runner reports ui on its heartbeat only when its Playwright answers, so
+// taskboard never sends a ui job to the API image; the start line says which
+// it is.
+func TestRun_TheHeartbeatSaysWhetherPlaywrightIsHere(t *testing.T) {
+	opt, _ := fakePlaywright(t, `exit 1`)
+	tb := newTaskboard(t)
+	log, _ := startWith(t, tb, envFile(t, uiEnvs), func(c *Config) { c.UI = opt })
+	require.Equal(t, []string{"api", "ui"}, firstHeartbeat(t, tb).Capabilities)
+	require.Contains(t, log.String(), "runs api and ui jobs (Playwright 1.63.0)")
+
+	tb = newTaskboard(t)
+	log, _ = startWith(t, tb, envFile(t, uiEnvs), func(c *Config) { c.UI = uirun.Options{Modules: "/nonexistent/node_modules"} })
+	require.Equal(t, []string{"api"}, firstHeartbeat(t, tb).Capabilities)
+	require.Contains(t, log.String(), "runs api jobs (no Playwright here: ui jobs need the runner's -ui image)")
+}
+
+// firstHeartbeat waits for the runner's first heartbeat and returns it,
+// copied out so no assertion runs while the fake taskboard is locked.
+func firstHeartbeat(t *testing.T, tb *fakeTaskboard) protocol.Heartbeat {
+	t.Helper()
+	eventually(t, "a heartbeat", func() bool { tb.mu.Lock(); defer tb.mu.Unlock(); return len(tb.heartbeats) > 0 })
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	return tb.heartbeats[0]
 }

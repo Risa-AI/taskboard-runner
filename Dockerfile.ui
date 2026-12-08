@@ -1,0 +1,38 @@
+# The UI image: the same runner, with Node, a pinned @playwright/test and its
+# Chromium, for ui jobs. It is built FROM Playwright's own image of that
+# version, so the browser and the libraries it needs match the package;
+# upgrading Playwright is a new runner release.
+ARG PLAYWRIGHT_VERSION=1.63.0
+
+FROM --platform=$BUILDPLATFORM golang:1.25 AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+WORKDIR /src
+COPY . .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/taskboard-runner ./cmd/taskboard-runner
+
+# @playwright/test is plain JavaScript, so it is installed once, on the
+# build machine, for every platform.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS modules
+ARG PLAYWRIGHT_VERSION
+WORKDIR /opt/tb-ui
+RUN printf '{"name":"tb-ui","private":true}\n' > package.json \
+ && npm install --no-fund --no-audit --save-exact "@playwright/test@${PLAYWRIGHT_VERSION}"
+
+FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble
+# The runner links each run's directory to this node_modules
+# (internal/uirun.DefaultModules); the browsers are the base image's, in
+# /ms-playwright.
+COPY --from=modules /opt/tb-ui /opt/tb-ui
+COPY --from=build /out/taskboard-runner /usr/local/bin/taskboard-runner
+# Any user may run it (README: as the environments file's owner), so HOME is
+# a place every user can write: Chromium keeps a profile there. Nothing may
+# download a browser or ask npm for updates at run time.
+ENV HOME=/tmp \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+USER pwuser
+WORKDIR /tmp
+ENTRYPOINT ["taskboard-runner"]
+CMD ["run"]

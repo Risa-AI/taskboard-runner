@@ -51,3 +51,16 @@ jobs:
             ghcr.io/risa-ai/taskboard-runner:latest
           labels: |
             org.opencontainers.image.source=https://github.com/Risa-AI/taskboard-runner
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.ui
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ github.ref_name }}
+          tags: |
+            ghcr.io/risa-ai/taskboard-runner:${{ github.ref_name }}-ui
+            ghcr.io/risa-ai/taskboard-runner:latest-ui
+          labels: |
+            org.opencontainers.image.source=https://github.com/Risa-AI/taskboard-runner

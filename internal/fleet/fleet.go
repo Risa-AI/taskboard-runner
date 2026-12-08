@@ -108,6 +108,8 @@ type fleet struct {
 	runsMu sync.Mutex
 	runs   map[string]context.CancelCauseFunc
 	fatal  chan error
+	// caps is what the heartbeat says this runner can run.
+	caps []string
 }
 
 // Run starts the runner and returns when ctx ends (nil), or when taskboard
@@ -147,7 +149,13 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		return fmt.Errorf("reporting the environments: %w", err)
 	}
-	f.logf("taskboard-runner %s: %d environment(s) reported, %d slot(s)", cfg.Version, len(report), cfg.Slots)
+	f.caps = []string{protocol.CapabilityAPI}
+	runs := "runs api jobs (no Playwright here: ui jobs need the runner's -ui image)"
+	if v, ok := uirun.Available(ctx, cfg.UI); ok {
+		f.caps = append(f.caps, protocol.CapabilityUI)
+		runs = "runs api and ui jobs (Playwright " + v + ")"
+	}
+	f.logf("taskboard-runner %s: %d environment(s) reported, %d slot(s), %s", cfg.Version, len(report), cfg.Slots, runs)
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -231,7 +239,7 @@ func (f *fleet) heartbeat(ctx context.Context, sent protocol.EnvironmentsReport)
 			}
 		}
 		var answer protocol.HeartbeatAnswer
-		_, err := f.api.call(ctx, http.MethodPost, "/heartbeat", protocol.Heartbeat{Version: f.cfg.Version, SlotsFree: f.slotsFree()}, &answer)
+		_, err := f.api.call(ctx, http.MethodPost, "/heartbeat", protocol.Heartbeat{Version: f.cfg.Version, SlotsFree: f.slotsFree(), Capabilities: f.caps}, &answer)
 		if err != nil {
 			if f.stopOn(err) {
 				return
