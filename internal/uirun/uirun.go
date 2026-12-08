@@ -57,6 +57,10 @@ type Options struct {
 	// KillAfter is how long Playwright has to stop after SIGTERM before it
 	// is killed (10 s).
 	KillAfter time.Duration
+	// Version asks Playwright its version, beside Modules; the default is
+	// npx --no -- playwright --version (without the --, npx answers
+	// --version itself, with npm's).
+	Version []string
 }
 
 func (o Options) withDefaults() Options {
@@ -69,7 +73,36 @@ func (o Options) withDefaults() Options {
 	if o.KillAfter == 0 {
 		o.KillAfter = 10 * time.Second
 	}
+	if len(o.Version) == 0 {
+		o.Version = []string{"npx", "--no", "--", "playwright", "--version"}
+	}
 	return o
+}
+
+// Available asks the installed Playwright its version, and says whether it
+// answered: the runner reports the ui capability only when it can run a ui
+// job. A runner without Modules (the API image) is not asked.
+func Available(ctx context.Context, opt Options) (string, bool) {
+	opt = opt.withDefaults()
+	if fi, err := os.Stat(opt.Modules); err != nil || !fi.IsDir() {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, opt.Version[0], opt.Version[1:]...)
+	cmd.Dir = filepath.Dir(opt.Modules)
+	for _, n := range passed {
+		if v, ok := os.LookupEnv(n); ok {
+			cmd.Env = append(cmd.Env, n+"="+v)
+		}
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	// Playwright answers "Version 1.63.0"; anything else is not Playwright.
+	v, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "Version ")
+	return v, ok && v != ""
 }
 
 // Artifact is a file a failed test left, kept for upload.

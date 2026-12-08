@@ -374,3 +374,30 @@ func TestRun_AStopIgnoredIsAKill(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(stopped), opt.KillAfter, "SIGTERM came first")
 	require.Eventually(t, func() bool { return gone(pid) }, 2*time.Second, 5*time.Millisecond)
 }
+
+// The version check runs beside the installed node_modules and reads
+// Playwright's answer; one that fails, or a runner with no node_modules at
+// all, has no ui capability.
+func TestAvailable_AsksTheInstalledPlaywright(t *testing.T) {
+	opt, out := fake(t, `pwd > "$OUT/pwd"; echo "$*" > "$OUT/args"; echo 'Version 1.63.0'`)
+	v, ok := Available(context.Background(), opt)
+	require.True(t, ok)
+	require.Equal(t, "1.63.0", v)
+	require.Equal(t, filepath.Dir(opt.Modules)+"\n", readFile(t, filepath.Join(out, "pwd")))
+	require.Equal(t, "--no -- playwright --version\n", readFile(t, filepath.Join(out, "args")))
+
+	opt, _ = fake(t, `echo 'npm error could not determine executable to run' >&2; exit 1`)
+	_, ok = Available(context.Background(), opt)
+	require.False(t, ok)
+
+	// npx answering --version itself prints npm's version: not Playwright.
+	opt, _ = fake(t, `echo '11.19.0'`)
+	_, ok = Available(context.Background(), opt)
+	require.False(t, ok)
+
+	opt, out = fake(t, `touch "$OUT/asked"`)
+	opt.Modules = filepath.Join(t.TempDir(), "node_modules") // its folder is there, node_modules is not
+	_, ok = Available(context.Background(), opt)
+	require.False(t, ok)
+	require.NoFileExists(t, filepath.Join(out, "asked"))
+}
